@@ -45,13 +45,25 @@ time on the practice log). Instead, `main.ts` jumps from `@` to `@` with
   that dot (`a@b.co1` → `[EMAIL]1`);
 - a failed `@` can never match with a shorter local part (the domain
   outcome does not depend on where the local part starts), so moving to
-  the next `@` loses nothing.
+  the next `@` loses nothing;
+- an `@` with no local-part character before it (a bare @mention) can
+  never match either, so its would-be domain is not scanned at all.
+
+Matches are accumulated by string concatenation rather than a parts
+array plus `join`: V8 keeps the result as a rope of slices, and the
+flattening the card pass then forces is a single memcpy, cheaper than
+building and joining thousands of part strings.
 
 Passes 1 and 3 stay as regex replaces — V8's engine beats a hand-written
-scanner for both. Pass 3 is written with the gaps before groups 2–4
-instead of after groups 1–3; same language, same match extents, slightly
-faster. `package.json` only declares `"type": "module"` so Node does not
-spend time re-parsing `main.ts` as an ES module.
+scanner for both. Pass 1 uses a non-capturing group (the capture was
+never read) and is skipped entirely when the text contains no `_` at
+all: every key prefix ends in `_`, and the single-character
+`includes('_')` scan is a memchr that costs ~nothing when an underscore
+turns up early, while saving the whole regex pass on underscore-free
+text. Pass 3 is written with the gaps before groups 2–4 instead of
+after groups 1–3; same language, same match extents, slightly faster.
+`package.json` only declares `"type": "module"` so Node does not spend
+time re-parsing `main.ts` as an ES module.
 
 ## Run
 
@@ -83,6 +95,11 @@ Node.js standard library only, no network, no dependencies.
   newline, very long keys/locals/domains), fragment soup, character soup,
   and structured values concatenated with empty separators to force
   adjacency — all byte-identical.
+- After the fast-path revision (`includes('_')` guard, non-capturing key
+  group, no-local-part `@` skip, concatenation instead of parts+join):
+  the four examples again byte-for-byte, plus another 130,068 fuzz cases
+  (curated edges including bare @mentions and underscore-free text,
+  fragment soup, character soup, structured adjacency) — 0 mismatches.
 
 ## Benchmarks
 
@@ -95,5 +112,14 @@ decode/encode, interleaved runs against the reference implementation
 | practice log, 1.82 MB (avg / best of 30) | 13.8 / 10.0 ms | 88.0 / 81.5 ms | ≈6.4× |
 | practice log, fresh process (median of 10) | 18.1 ms | 92.3 ms | ≈5.1× |
 | synthetic, 36.4 MB (avg of 5) | 317 ms | 1762 ms | ≈5.6× |
+
+Fast-path revision, transform only, same machine, before → after
+(avg of interleaved runs): practice log 1.82 MB ≈10.5 → ≈10.1 ms;
+clean log lines with no secrets 2.2 MB ≈4.3 → ≈3.4 ms; dense
+secret-per-line text 1.72 MB ≈16.5 → ≈9.6 ms; @mention-heavy text
+with no valid emails 1.6 MB ≈5.3 → ≈2.8 ms. The practice log already
+contains underscores, valid emails and keys throughout, so it gains
+least; text where a pass can be skipped or a candidate rejected
+early gains most.
 
 Built for [make.fun](https://make.fun/?ref=vyqgkf3p) — ref=vyqgkf3p

@@ -29,9 +29,21 @@
 //     after it, taking the whole letter run after that dot;
 //   - a failed '@' can never produce a match with a shorter local part
 //     (the domain outcome does not depend on where the local part
-//     starts), so moving on to the next '@' loses nothing.
+//     starts), so moving on to the next '@' loses nothing;
+//   - an '@' with no local-part character before it can never match
+//     either, so its domain is not scanned at all (bare @mentions are
+//     common in logs and the scan was pure waste there).
+//   Matches are accumulated by string concatenation instead of a parts
+//   array plus join: V8 keeps the result as a rope of slices, and the
+//   flattening the card pass then forces is a single memcpy, cheaper
+//   than building and joining thousands of part strings.
 //   Passes (1) and (3) stay as regex replaces: V8's engine beats a
-//   hand-written scanner for both. Pass (3) is written with the gaps
+//   hand-written scanner for both. Pass (1) uses a non-capturing group
+//   (the capture was never read) and is skipped entirely when the text
+//   contains no '_' at all — every key prefix ends in '_', and the
+//   single-character includes() scan is a memchr that costs ~nothing
+//   when an underscore turns up early, while saving the whole regex
+//   pass on underscore-free text. Pass (3) is written with the gaps
 //   before groups 2-4 instead of after groups 1-3; that is the same
 //   language with the same match extents (16 digits, each of the three
 //   gaps empty or one '-'/' '), and it measures slightly faster.
@@ -53,7 +65,7 @@ cls[95] = 1; // _
 
 function redactEmails(s) {
   const n = s.length;
-  let parts = null;
+  let out = null; // accumulated output; null until the first match
   let last = 0; // start of the not-yet-copied tail
   let pos = 0; // regex search resumes here
   for (;;) {
@@ -67,6 +79,12 @@ function redactEmails(s) {
       if (c < 128 && (cls[c] & 1)) start--;
       else break;
     }
+    // No local part: this '@' cannot match whatever follows it, so
+    // don't scan the would-be domain at all.
+    if (start === at) {
+      pos = at + 1;
+      continue;
+    }
     // Domain: scan the maximal run of domain chars after `at`,
     // remembering the rightmost usable dot.
     let dot = -1;
@@ -79,28 +97,29 @@ function redactEmails(s) {
         if (c1 < 128 && (cls[c1] & 4) && c2 < 128 && (cls[c2] & 4)) dot = j;
       }
     }
-    if (start < at && dot >= 0) {
+    if (dot >= 0) {
       let end = dot + 1;
       while (end < n) {
         const c = s.charCodeAt(end);
         if (c < 128 && (cls[c] & 4)) end++;
         else break;
       }
-      if (parts === null) parts = [];
-      parts.push(s.slice(last, start), '[EMAIL]');
+      out = (out === null ? '' : out) + s.slice(last, start) + '[EMAIL]';
       last = end;
       pos = end;
     } else {
       pos = at + 1;
     }
   }
-  if (parts === null) return s;
-  parts.push(s.slice(last));
-  return parts.join('');
+  if (out === null) return s;
+  return out + s.slice(last);
 }
 
 function redact(text) {
-  text = text.replace(/(sk|pk|mfk)_[A-Za-z0-9_-]{12,}/g, '[KEY]');
+  // Every key prefix ends in '_': no underscore, no possible key.
+  if (text.includes('_')) {
+    text = text.replace(/(?:sk|pk|mfk)_[A-Za-z0-9_-]{12,}/g, '[KEY]');
+  }
   text = redactEmails(text);
   text = text.replace(/\b\d{4}(?:[- ]?\d{4}){3}\b/g, '[CARD]');
   return text;
